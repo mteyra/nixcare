@@ -547,6 +547,17 @@ def query_activitywatch(active_app="", active_title=""):
         pass
     return afk, domain, url, tab_title, audible, tab_count
 
+def open_summary_reader(path=None):
+    """A read-only connection for summaries. Its temporary sort tables stay in
+    memory: under the service's ProtectSystem=strict every directory SQLite
+    would put them in (/var/tmp, /tmp, the working directory /) is read-only,
+    so a summary large enough to spill a sort to disk (on a busy laptop, a
+    day or more) failed with "disk I/O error", reported as HTTP 503."""
+    conn = sqlite3.connect("file:" + (path or DB_PATH) + "?mode=ro", uri=True, timeout=2)
+    conn.execute("PRAGMA temp_store=MEMORY")
+    return conn
+
+
 def build_summary(conn, hours=24.0):
     # All queries must describe the same samples while the writer is active.
     own_transaction = not conn.in_transaction
@@ -1130,7 +1141,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_error(400, str(error))
                 return
             def read_summary():
-                conn = sqlite3.connect("file:" + DB_PATH + "?mode=ro", uri=True, timeout=2)
+                conn = open_summary_reader()
                 deadline = time.monotonic() + 20
                 conn.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
                 try:
@@ -1146,10 +1157,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if "interrupted" in str(error):
                     self.send_error(503, "The summary took longer than 20 s; request fewer hours")
                 else:
-                    self.send_error(503, "Telemetry database is temporarily unavailable")
+                    self.send_error(503, "Telemetry database error: " + str(error)[:120])
                 return
-            except (sqlite3.Error, OSError):
-                self.send_error(503, "Telemetry database is temporarily unavailable")
+            except (sqlite3.Error, OSError) as error:
+                # SQLite's own words, e.g. "disk I/O error": a plain "temporarily
+                # unavailable" hid the read-only temp directory for a day.
+                self.send_error(503, "Telemetry database error: " + str(error)[:120])
                 return
             body = json.dumps(data, indent=2).encode("utf-8")
             self.send_response(200)
