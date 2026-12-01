@@ -1139,6 +1139,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     conn.close()
             try:
                 data = SUMMARY_CACHE.get(hours, read_summary)
+            except sqlite3.OperationalError as error:
+                # The 20 s deadline above stops whatever SQLite runs next, so a
+                # slow calculation between two reads also ends up here; say so
+                # instead of blaming the database.
+                if "interrupted" in str(error):
+                    self.send_error(503, "The summary took longer than 20 s; request fewer hours")
+                else:
+                    self.send_error(503, "Telemetry database is temporarily unavailable")
+                return
             except (sqlite3.Error, OSError):
                 self.send_error(503, "Telemetry database is temporarily unavailable")
                 return

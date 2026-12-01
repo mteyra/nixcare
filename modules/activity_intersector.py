@@ -8,6 +8,7 @@ Guarantees 3 core invariants:
 3. sum(apps) <= active time <= tracked
 """
 
+import bisect
 import math
 import re
 import time
@@ -161,6 +162,18 @@ def intersect_intervals(ivs_a, ivs_b):
     return res
 
 
+def overlapping(ivs, ends, start, end):
+    """The part of `ivs` (disjoint, sorted by start; `ends` their end times,
+    which are then sorted too) that can overlap [start, end). Intersecting
+    one window with only this part instead of the whole list gives the same
+    result in time proportional to the overlap, not to the list."""
+    i = bisect.bisect_right(ends, start)
+    j = i
+    while j < len(ivs) and ivs[j][0] < end:
+        j += 1
+    return ivs[i:j]
+
+
 def subtract_intervals(base_ivs, sub_ivs):
     """
     Subtract sorted disjoint intervals `sub_ivs` from sorted disjoint intervals `base_ivs`.
@@ -283,21 +296,32 @@ def reconstruct_browser_web_intervals(raw_web, b_win_ivs, window_start, window_e
         leased.sort(key=lambda x: x[0])
         extended_by_title[t] = make_disjoint([(s_c, e_c, d) for _, s_c, e_c, d in leased])
 
+    # Each window below is intersected with only the tab intervals that can
+    # overlap it. Walking the whole list for every window was quadratic: on a
+    # day and a half of busy browsing (14k windows, 17k tab events) it took
+    # 8 s here and longer than the daemon's 20 s budget on the laptop, whose
+    # next database read was then cut off (HTTP 503).
+    standard_ends = [iv[1] for iv in standard_disjoint]
+    title_ends = {t: [iv[1] for iv in ivs] for t, ivs in extended_by_title.items()}
+
     resolved = []
     for ws, we, wd in b_win_ivs:
         wtitle = strip_browser_suffix(wd.get("title", "")) if isinstance(wd, dict) else ""
         if wtitle and wtitle in extended_by_title and extended_by_title[wtitle]:
             matched = [
                 (s, e, web_d)
-                for s, e, _, web_d in intersect_intervals([(ws, we, wd)], extended_by_title[wtitle])
+                for s, e, _, web_d in intersect_intervals(
+                    [(ws, we, wd)], overlapping(extended_by_title[wtitle], title_ends[wtitle], ws, we))
             ]
             resolved.extend(matched)
             remaining = subtract_intervals([(ws, we, wd)], [(s, e, {}) for s, e, _ in matched])
             if remaining and standard_disjoint:
-                for s, e, web_d, _ in intersect_intervals(standard_disjoint, remaining):
+                for s, e, web_d, _ in intersect_intervals(
+                        overlapping(standard_disjoint, standard_ends, ws, we), remaining):
                     resolved.append((s, e, web_d))
         elif standard_disjoint:
-            for s, e, web_d, _ in intersect_intervals(standard_disjoint, [(ws, we, wd)]):
+            for s, e, web_d, _ in intersect_intervals(
+                    overlapping(standard_disjoint, standard_ends, ws, we), [(ws, we, wd)]):
                 resolved.append((s, e, web_d))
 
     return make_disjoint(resolved)

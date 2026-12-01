@@ -232,3 +232,58 @@ class ActivityWindowsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BrowserIntervalScalingTests(unittest.TestCase):
+    """Each browser window is intersected with only the tab intervals that can
+    overlap it (activity_intersector.overlapping). The answers must be the
+    ones the whole list gives, and a day and a half of busy browsing must stay
+    far inside the daemon's 20 s budget."""
+
+    @staticmethod
+    def busy(hours, seed, switch=8.0, beat=5.0):
+        import random
+        rnd = random.Random(seed)
+        end = 200_000.0
+        start = end - hours * 3600
+        afk, windows, tabs = [], [], []
+        t = start
+        while t < end:
+            d = rnd.uniform(0.2, 2.0) * switch
+            title = f"Page {rnd.randint(1, 60)}"
+            if rnd.random() < 0.5:
+                shown = title if rnd.random() < 0.5 else "Other " + title
+                windows.append(event(t, t + d, app="firefox", title=shown + " — Mozilla Firefox"))
+                u = t - rnd.uniform(0, beat)
+                while u < t + d:
+                    length = 0.0 if rnd.random() < 0.2 else rnd.uniform(0, 2 * beat)
+                    tabs.append(event(u, u + length, url=f"https://s{rnd.randint(1, 9)}.example/", title=title,
+                                      audible=rnd.random() < 0.1))
+                    u += beat
+            else:
+                windows.append(event(t, t + d, app="kitty", title="fish"))
+            afk.append(event(t, t + d, status="afk" if rnd.random() < 0.1 else "not-afk"))
+            t += d
+        return afk, windows, {"firefox": tabs}, start, end
+
+    def test_same_answers_as_intersecting_with_every_tab_interval(self):
+        whole = lambda ivs, ends, start, end: ivs  # noqa: E731 (the old behaviour)
+        for seed in range(6):
+            with self.subTest(seed=seed):
+                args = self.busy(2, seed)
+                fast = ai.compute_screen_time_summary(*args)
+                original = ai.overlapping
+                ai.overlapping = whole
+                try:
+                    slow = ai.compute_screen_time_summary(*args)
+                finally:
+                    ai.overlapping = original
+                self.assertEqual(fast, slow)
+
+    def test_a_day_and_a_half_of_busy_browsing_stays_fast(self):
+        import time
+        args = self.busy(39, 1)
+        started = time.monotonic()
+        ai.compute_screen_time_summary(*args)
+        # quadratic before the fix: about 8 s on the same machine as 0.25 s now
+        self.assertLess(time.monotonic() - started, 4.0)
