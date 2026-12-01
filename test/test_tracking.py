@@ -451,3 +451,23 @@ class TelemetryHTTPTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SummaryReaderTests(unittest.TestCase):
+    """Under ProtectSystem=strict no directory SQLite uses for temporary files
+    is writable, so a summary whose sort spills to disk failed with "disk I/O
+    error" (HTTP 503). The reader keeps its temporary tables in memory."""
+
+    def test_summary_reader_keeps_temporary_tables_in_memory(self):
+        import sqlite3
+        import tempfile
+        import laptop_telemetry as lt
+        with tempfile.TemporaryDirectory() as tmp:
+            path = tmp + "/telemetry.db"
+            sqlite3.connect(path).executescript(lt.SCHEMA)
+            conn = lt.open_summary_reader(path)
+            try:
+                self.assertEqual(conn.execute("PRAGMA temp_store").fetchone()[0], 2)  # 2 = MEMORY
+                self.assertEqual(lt.build_summary(conn, 1)["sample_count"], 0)
+            finally:
+                conn.close()

@@ -299,8 +299,7 @@ def reconstruct_browser_web_intervals(raw_web, b_win_ivs, window_start, window_e
     # Each window below is intersected with only the tab intervals that can
     # overlap it. Walking the whole list for every window was quadratic: on a
     # day and a half of busy browsing (14k windows, 17k tab events) it took
-    # 8 s here and longer than the daemon's 20 s budget on the laptop, whose
-    # next database read was then cut off (HTTP 503).
+    # 8 s in a test, a large part of the daemon's 20 s budget.
     standard_ends = [iv[1] for iv in standard_disjoint]
     title_ends = {t: [iv[1] for iv in ivs] for t, ivs in extended_by_title.items()}
 
